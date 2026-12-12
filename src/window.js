@@ -1,4 +1,16 @@
-// window.js
+/**
+ * The main window: creation, event handlers, size and position, showing it and
+ * rebuilding it.
+ *
+ * The window has two modes:
+ * - attached (default): a small window anchored to the tray icon. It hides when
+ *   it loses focus and is put back next to the tray whenever it moves or resizes.
+ * - detached (detachedMode): an ordinary free-floating window whose size and
+ *   position are saved.
+ *
+ * The window first loads web/index.html (the setup page). That page sends the
+ * user straight on to the saved instance.
+ */
 
 import { shell, BrowserWindow } from "electron";
 import { join } from "node:path";
@@ -10,22 +22,40 @@ import { changePosition, createTray } from "./menu.js";
 import { showError, initWindowBounds, clampWinSize, validateBounds } from "./display.js";
 import { currentInstance } from "./instance.js";
 
+// True while did-fail-load is reloading the page, so failures are not handled twice.
 let winIsReloading = false;
+// True once index.html has loaded at least once; until then did-fail-load is ignored.
 let mainWindowLoaded = false;
+// Guards showWindow() against re-entry.
 let isShowing = false;
 let mainWindow;
+// True while the app itself changes size or position. The resize and move
+// handlers skip their work then, to avoid loops.
 let isAdjustingBounds = false;
+// True once createMainWindow() has finished; showWindow() waits for it.
 let isFullyInitialized = false;
+// Guards createMainWindow() and reinitMainWindow() against running twice at once.
 let isInitializing = false;
+// showWindow() retries every 100 ms until the window is ready, at most MAX_SHOW_RETRIES times.
 let showWindowRetries = 0;
 const MAX_SHOW_RETRIES = 10;
+// Time of the last changePosition() call, used to throttle repositioning.
 let lastPositionChangeTime = 0;
+// Debounce timer for saving the size after a resize on Linux.
 let resizeTimeout = null;
+// Size to fall back on when validateBounds() rejects the window size. Read once at module load.
 const defaultSize = config.get("windowSize") || [420, 460];
 
 const __dirname = import.meta.dirname;
 const indexFile = `file://${__dirname}/../web/index.html`;
 
+/**
+ * Attaches all event handlers to a newly created main window.
+ *
+ * @param {BrowserWindow} mainWindow The new window.
+ * @returns {(attempt?: number, maxAttempts?: number) => Promise<boolean>} Function that
+ *   loads index.html with up to five attempts; createMainWindow() calls it last.
+ */
 export function registerWindowListeners(mainWindow) {
 	let readyToShowHandled = false;
 
@@ -48,6 +78,8 @@ export function registerWindowListeners(mainWindow) {
 		}, 10);
 	});
 
+	// Loads index.html; on failure waits 100 ms × attempt and tries again.
+	// After the last attempt the error page is shown.
 	const tryLoadURL = async (attempt = 1, maxAttempts = 5) => {
 		try {
 			logger.info("Loading index...", attempt);
@@ -66,6 +98,7 @@ export function registerWindowListeners(mainWindow) {
 		}
 	};
 
+	// A page failed to load after the first successful start: go back to index.html.
 	mainWindow.webContents.on("did-fail-load", async (e, errorCode, validatedURL, errorCodeDescription) => {
 		logger.error(`WEBCONT | URL: ${validatedURL} | Code: ${errorCode} | Desc: ${errorCodeDescription}`);
 		if (!mainWindowLoaded || winIsReloading) {
@@ -83,6 +116,7 @@ export function registerWindowListeners(mainWindow) {
 		}
 	});
 
+	// The renderer crashed or was killed: reload the page.
 	mainWindow.webContents.on("render-process-gone", (_event, detailed) => {
 		logger.error("RENDR | " + detailed.reason);
 		const RELOAD_REASONS = new Set(["crashed", "abnormal-exit", "oom", "launch-failed"]);
@@ -97,11 +131,16 @@ export function registerWindowListeners(mainWindow) {
 		}
 	});
 
+	// Links that would open a new window (target="_blank", window.open) go to the
+	// system's default handler instead; no Electron window is opened.
 	mainWindow.webContents.setWindowOpenHandler(({ url }) => {
 		shell.openExternal(url);
 		return { action: "deny" };
 	});
 
+	// After every page load: hide scrollbars and disable text selection, so the
+	// page feels like an app. On macOS in detached mode, the whole page becomes a
+	// drag handle, since the window has no frame there.
 	mainWindow.webContents.on("did-finish-load", async function () {
 		await mainWindow.webContents.insertCSS("::-webkit-scrollbar { display: none; } body { -webkit-user-select: none; }");
 
@@ -110,6 +149,10 @@ export function registerWindowListeners(mainWindow) {
 		}
 	});
 
+	// Fires continuously while the user resizes. A size outside sensible bounds is
+	// reset. On Linux, where "resized" is not reliable, the size is saved 300 ms
+	// after the last resize event. In attached mode the window is also put back
+	// next to the tray, at most every 200 ms.
 	mainWindow.on("resize", (_event) => {
 		if (isAdjustingBounds || mainWindow.isFullScreen()) {
 			return;
@@ -158,6 +201,8 @@ export function registerWindowListeners(mainWindow) {
 		}
 	});
 
+	// Linux only, where "moved" is not reliable: save the position, at most every
+	// 800 ms. In attached mode the window snaps back next to the tray.
 	mainWindow.on("move", () => {
 		if (isAdjustingBounds) {
 			return;
@@ -182,6 +227,8 @@ export function registerWindowListeners(mainWindow) {
 		}
 	});
 
+	// Fires once when the user has finished resizing (Windows and macOS): save the
+	// size for the current mode and, in attached mode, put the window back next to the tray.
 	mainWindow.on("resized", () => {
 		if (isAdjustingBounds || mainWindow.isFullScreen()) {
 			return;
@@ -205,6 +252,8 @@ export function registerWindowListeners(mainWindow) {
 		logger.info("Window size saved!");
 	});
 
+	// Fires once when the user has finished moving the window (Windows and macOS).
+	// Detached mode saves the position; attached mode snaps back next to the tray.
 	mainWindow.on("moved", () => {
 		if (isAdjustingBounds) {
 			return; 
@@ -228,6 +277,7 @@ export function registerWindowListeners(mainWindow) {
 		logger.info("Window size saved!");
 	});
 
+	// Resets the window to defaultSize after validateBounds() rejected its size.
 	function resetToDefaultBounds() {
 		isAdjustingBounds = true;
 		try {
@@ -240,6 +290,8 @@ export function registerWindowListeners(mainWindow) {
 		}
 	}
 
+	// Closing only hides the window; the app keeps running in the tray. The window
+	// really closes only when the user chooses "Quit" in the tray menu.
 	mainWindow.on("close", (event) => {
 		if (resizeTimeout) {
 			clearTimeout(resizeTimeout);
@@ -251,6 +303,8 @@ export function registerWindowListeners(mainWindow) {
 		}
 	});
 
+	// Attached mode behaves like a tray popup: it hides when it loses focus,
+	// unless "Stay on Top" is on.
 	mainWindow.on("blur", () => {
 		if (!config.get("detachedMode") && !mainWindow.isAlwaysOnTop()) {
 			mainWindow.hide();
@@ -260,6 +314,16 @@ export function registerWindowListeners(mainWindow) {
 	return tryLoadURL;
 }
 
+/**
+ * Creates the main window, restores the saved size and position, loads
+ * index.html and creates the tray icon if it does not exist yet.
+ *
+ * The window starts hidden; showWindow() makes it visible.
+ *
+ * @param {boolean} show If true, the window gets a taskbar entry (skipTaskbar is off).
+ * @returns {Promise<BrowserWindow|undefined>} The window, or undefined on error.
+ *   If creation is already running, the existing window is returned.
+ */
 export async function createMainWindow(show = false) {
 	if (isInitializing) {
 		logger.warn("MAINWIN | Window is already initializing, skipping...");
@@ -293,6 +357,8 @@ export async function createMainWindow(show = false) {
 			},
 		});
 
+		// The window is created at 420×460 and only then moved to the saved position
+		// (or centred) and resized to the saved size below.
 		initWindowBounds(mainWindow, initialWidth, initialHeight, savedPos);
 		mainWindowLoaded = false;
 
@@ -301,6 +367,8 @@ export async function createMainWindow(show = false) {
 		mainWindow.setAlwaysOnTop(!!config.get("stayOnTop"));
 		toggleFullScreen(!!config.get("fullScreen"));
 
+		// Restore the saved size for the current mode, limited to 80 % of the screen.
+		// On the first start of a mode, the current values are saved as the starting point.
 		isAdjustingBounds = true;
 		try {
 			if (config.get("detachedMode")) {
@@ -355,6 +423,11 @@ export async function createMainWindow(show = false) {
 	}
 }
 
+/**
+ * Rebuilds the main window from scratch: closes the websocket, destroys the old
+ * window, creates a new one, waits for the page to load and starts the websocket
+ * health check again. Used after a reconnect and after waking from sleep.
+ */
 export async function reinitMainWindow() {
 	if (isInitializing) {
 		logger.warn("REINIT | Main window is already re-initializing, skipping...");
@@ -370,6 +443,8 @@ export async function reinitMainWindow() {
 	await new Promise(resolve => setTimeout(resolve, 500));
 	await createMainWindow(!config.has("currentInstance"));
 
+	// createMainWindow() has loaded index.html, which then navigates to the
+	// instance. Wait for that second load, so the token can be read from the page.
 	await new Promise((resolve) => {
 		mainWindow.webContents.once("did-finish-load", resolve);
 	});
@@ -379,6 +454,13 @@ export async function reinitMainWindow() {
 	await initWebSocketHealth(currentInstance());
 }
 
+/**
+ * Shows the main window and gives it focus. In attached mode it is first put
+ * next to the tray icon.
+ *
+ * If the window is not ready yet, the call is retried every 100 ms, at most
+ * MAX_SHOW_RETRIES times.
+ */
 export function showWindow() {
 	if (!isFullyInitialized) {
 		if (showWindowRetries >= MAX_SHOW_RETRIES) {
@@ -415,6 +497,9 @@ export function showWindow() {
 			mainWindow.restore();
 		}
 
+		// On macOS the window must be visible on all spaces for a moment, so it
+		// opens on the current space (also over fullscreen apps) instead of jumping
+		// to the space it was last on.
 		if (process.platform === "darwin") {
 			mainWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
 		}
@@ -436,6 +521,7 @@ export function showWindow() {
 			mainWindow.focus();
 		}
 
+		// Only the detached window appears in the taskbar.
 		mainWindow.setSkipTaskbar(!config.get("detachedMode"));
 	} catch (error) {
 		logger.error(`SHWIN | Error attempting to show window | ${error}`);
@@ -445,6 +531,12 @@ export function showWindow() {
 	}
 }
 
+/**
+ * Switches fullscreen on or off and saves the choice. In fullscreen the window
+ * stays on top; afterwards the "Stay on Top" setting applies again.
+ *
+ * @param {boolean} mode Target state; toggles the current state if omitted.
+ */
 export function toggleFullScreen(mode = !mainWindow.isFullScreen()) {
 	config.set("fullScreen", mode);
 	mainWindow.setFullScreen(mode);
@@ -456,6 +548,7 @@ export function toggleFullScreen(mode = !mainWindow.isFullScreen()) {
 	}
 }
 
+/** @returns {BrowserWindow|null|undefined} The current main window; may be destroyed or not yet created. */
 export function getMainWindow() {
 	return mainWindow;
 }

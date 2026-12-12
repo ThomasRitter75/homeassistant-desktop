@@ -1,3 +1,6 @@
+/**
+ * Sleep, wake-up and shutdown of the computer, and starting the app at login.
+ */
 import { app, powerMonitor } from "electron";
 import logger from "electron-log";
 import AutoLaunch from "auto-launch";
@@ -6,11 +9,15 @@ import { currentInstance } from './instance.js';
 import { reinitMainWindow, getMainWindow } from "./window.js";
 import { showSleep } from './display.js';
 
+// Cached autostart state for the tray menu checkbox; set by checkAutoStart().
 let autostartEnabled = false;
+// Some systems send suspend / resume more than once. These flags make sure
+// each one is handled only once.
 let sleepHandled = false;
 let resumeHandled = false;
 const autoLauncher = new AutoLaunch({ name: "Home Assistant Desktop" });
 
+// Going to sleep: close the websocket and show the sleep page.
 powerMonitor.on('suspend', () => {
     if (!sleepHandled) {
         logger.info("Home Assistant going to sleep.");
@@ -25,6 +32,9 @@ powerMonitor.on('suspend', () => {
     }
 });
 
+// Waking up: wait 2 s for the network, then probe the instance. If it answers,
+// the window is rebuilt; if it answers with an error, it counts as unavailable.
+// If it cannot be reached at all, the whole app restarts.
 powerMonitor.on('resume', async () => {
     if (!resumeHandled) {
         resumeHandled = true;
@@ -50,6 +60,7 @@ powerMonitor.on('resume', async () => {
     }
 });
 
+// The system is shutting down (Linux and macOS): close the websocket and quit.
 powerMonitor.on('shutdown', () => {
     logger.info("Shutdown initiated, quitting...");
     if (isWebSocketOpen()) {
@@ -58,6 +69,8 @@ powerMonitor.on('shutdown', () => {
     app.quit();
 });
 
+// Getters and setters for the sleep / resume flags. app.js resets both at startup.
+// The getters are not called anywhere at present.
 export function sleepHandleStatus() {
     return sleepHandled;
 }
@@ -84,6 +97,11 @@ export function setResumeHandledStatus(stateSetting) {
     }
 }
 
+/**
+ * Reads from the system whether the app starts at login and caches the result.
+ *
+ * @returns {Promise<boolean>} true if autostart is on; false on error.
+ */
 export async function checkAutoStart() {
     try {
         autostartEnabled = await autoLauncher.isEnabled();
@@ -95,10 +113,16 @@ export async function checkAutoStart() {
     }
 }
 
+/** @returns {boolean} Autostart state as read by checkAutoStart(). */
 export function getAutoStartStatus() {
     return autostartEnabled;
 }
 
+/**
+ * Turns starting at login on or off in the system.
+ *
+ * @param {boolean} stateSetting true to turn it on.
+ */
 export async function modAutoLaunch(stateSetting) {
     if (stateSetting) {
         return await autoLauncher.enable();

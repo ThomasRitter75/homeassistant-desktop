@@ -1,3 +1,7 @@
+/**
+ * What the window shows (error and sleep pages), and helpers for its size and
+ * position on screen.
+ */
 import { screen } from "electron";
 import logger from "electron-log";
 import { currentInstance } from './instance.js';
@@ -7,6 +11,13 @@ const errorFile = `file://${__dirname}/../web/error.html`;
 const sleepFile = `file://${__dirname}/../web/sleeping.html`;
 const indexFile = `file://${__dirname}/../web/index.html`;
 
+/**
+ * Shows or leaves the error page.
+ *
+ * @param {boolean} isError true: show error.html (only if an instance is selected
+ *   and the page is not already shown). false: leave error.html for index.html.
+ * @param {Electron.BrowserWindow} winInstance The main window.
+ */
 export async function showError(isError, winInstance) {
     if (!winInstance) {
         logger.warn("SHOERR | No main window available");
@@ -21,6 +32,12 @@ export async function showError(isError, winInstance) {
     }
 }
 
+/**
+ * Shows or leaves the sleep page (shown while the computer sleeps).
+ *
+ * @param {boolean} isSleeping true: show sleeping.html; false: return to index.html.
+ * @param {Electron.BrowserWindow} winInstance The main window.
+ */
 export async function showSleep(isSleeping, winInstance) {
     if (!winInstance) {
         logger.warn("SHOSLP | No main window available");
@@ -35,6 +52,16 @@ export async function showSleep(isSleeping, winInstance) {
     }
 }
 
+/**
+ * Moves a new window to its saved position. If there is none, or it is invalid
+ * or off every screen (e.g. after unplugging a monitor), the window is centred
+ * on the primary display. Only the position is set, not the size.
+ *
+ * @param {Electron.BrowserWindow} winInstance The window.
+ * @param {number} defaultWidth Width used to calculate the centred position.
+ * @param {number} defaultHeight Height used to calculate the centred position.
+ * @param {[number, number]} [savedPos] Saved [x, y].
+ */
 export function initWindowBounds(winInstance, defaultWidth = 420, defaultHeight = 460, savedPos) {
     if (!winInstance || winInstance.isDestroyed()) return;
 
@@ -74,6 +101,20 @@ export function initWindowBounds(winInstance, defaultWidth = 420, defaultHeight 
     winInstance.setPosition(Math.round(targetX), Math.round(targetY));
 }
 
+/**
+ * Limits a window size to sensible values for the screen the window is on:
+ * at least 300×460, at most maxWidthRatio / maxHeightRatio of the work area.
+ * If the size had to change, it is applied to the window right away.
+ *
+ * @param {Electron.BrowserWindow} winInstance The window.
+ * @param {number} maxWidthRatio Largest width as a share of the work area.
+ * @param {number} maxHeightRatio Largest height as a share of the work area.
+ * @param {number|null} proposedWidth Size to check; without both values the window's current size is used.
+ * @param {number|null} proposedHeight See proposedWidth.
+ * @returns {{width: number, height: number, safeX: number, safeY: number, clamped: boolean}}
+ *   The allowed size, a position that centres the proposed size on the screen,
+ *   and whether anything was changed.
+ */
 export function clampWinSize(winInstance, maxWidthRatio = 0.8, maxHeightRatio = 0.8, proposedWidth = null, proposedHeight = null) {
     let width, height;
     
@@ -88,6 +129,7 @@ export function clampWinSize(winInstance, maxWidthRatio = 0.8, maxHeightRatio = 
     const displayNearestWindow = screen.getDisplayMatching(bounds);
     const workArea = displayNearestWindow.workArea;
 
+    // Fixed lower bounds and an absolute upper limit, regardless of screen size.
     const minAllowWidth = 300;
     const minAllowHeight = 460;
     const maxWidthCap = 4000;
@@ -140,6 +182,13 @@ export function clampWinSize(winInstance, maxWidthRatio = 0.8, maxHeightRatio = 
 }
 
 
+/**
+ * Checks whether the window's current size is plausible (larger than 0, at most
+ * 4000 px per side). Guards against corrupt saved values.
+ *
+ * @param {Electron.BrowserWindow} winInstance The window.
+ * @returns {boolean} true if the size is fine.
+ */
 export function validateBounds(winInstance) {
     const size = winInstance.getSize();
     const [width, height] = size;

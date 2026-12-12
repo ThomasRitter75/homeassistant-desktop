@@ -1,3 +1,12 @@
+/**
+ * Network logic: update check, reachability probe and the websocket health check.
+ *
+ * The app keeps its own websocket to the Home Assistant API next to the web page.
+ * It authenticates with the access token from the page and sends a ping every 30 s.
+ * If the connection drops, times out or fails to authenticate, handleUnavailable()
+ * shows the error page and, depending on the settings, retries the instance or
+ * switches to another one.
+ */
 import { app, dialog, shell, net } from "electron";
 import semver from "semver";
 import logger from "electron-log";
@@ -7,14 +16,23 @@ import { getMainWindow, reinitMainWindow } from "./window.js";
 import { showError } from "./display.js";
 import { getCurrentToken, waitForToken } from "./ipc.js";
 
+// True while retryAvailabilityCheck() runs; blocks further handleUnavailable() calls.
 let retryingAvailability = false;
+// The single active websocket, or null.
 let wsConnection = null;
+// Retry attempts after a connection loss, and the pause between them in ms.
 const WS_MAX_RETRIES = 5;
 const WS_RETRY_DELAY = 6000;
+// Set by closeWebSocket() so onclose can tell a deliberate close from a dropped connection.
 let wsClosedIntentional = false;
+// Resolves the promise returned by closeWebSocket() once the socket has closed.
 let wsClosedResolve = null;
 
 
+/**
+ * Compares the running version with the latest GitHub release and, if newer,
+ * offers to open the release page in the browser. Errors are only logged.
+ */
 export async function checkForUpdates() {
     try {
         const apiResponse = await net.fetch("https://api.github.com/repos/DustyArmstrong/homeassistant-desktop/releases/latest");
@@ -38,6 +56,15 @@ export async function checkForUpdates() {
     }
 }
 
+/**
+ * Checks whether a Home Assistant instance answers, by requesting /auth/providers
+ * (reachable without signing in).
+ *
+ * @param {string} instance URL of the instance; only its origin is used.
+ * @param {number} timeoutMs Time after which the request counts as failed.
+ * @returns {Promise<number>} HTTP status code of the response.
+ * @throws {{message: string, code?: string, status?: number, url: string}} On network error or timeout.
+ */
 export async function getResponse(instance, timeoutMs = 8000) {
     const url = new URL(instance);
     const target = `${url.origin}/auth/providers`;
@@ -58,6 +85,7 @@ export async function getResponse(instance, timeoutMs = 8000) {
     }
 }
 
+// Values of WebSocket.readyState.
 const WS_STATES = {
     CONNECTING: 0,
     OPEN: 1,
@@ -65,10 +93,18 @@ const WS_STATES = {
     CLOSED: 3,
 };
 
+/** @returns {boolean} True if the websocket exists and is open. */
 export function isWebSocketOpen() {
     return wsConnection !== null && wsConnection.readyState === WS_STATES.OPEN;
 }
 
+/**
+ * Closes the websocket deliberately (code 4000), so onclose does not treat it as
+ * a connection loss.
+ *
+ * @param {string} source Reason, written to the log.
+ * @returns {Promise<void>} Resolves once the socket has closed, or at once if it was not open.
+ */
 export function closeWebSocket(source) {
     return new Promise((resolve) => {
         if (!isWebSocketOpen()) {
@@ -83,11 +119,30 @@ export function closeWebSocket(source) {
     });
 }
 
+/**
+ * Opens the websocket to the instance's API and keeps it under watch.
+ *
+ * Flow:
+ * 1. Read the access token from the page. Without one, wait up to two minutes
+ *    for the user to sign in, then start again; if nobody signs in, quit the app.
+ * 2. If the token has already expired, hand over to handleUnavailable(). With
+ *    autoReconnect on, its retry loop rebuilds the window, and the reloaded page
+ *    refreshes its token.
+ * 3. Connect and send the token. auth_ok must arrive within 8 s.
+ * 4. After auth_ok, send a ping every 30 s. If no message at all arrives for
+ *    90 s (checked every 15 s), the connection counts as lost.
+ *
+ * Every error path ends in handleUnavailable().
+ *
+ * @param {string|URL} instance URL of the instance.
+ * @returns {Promise<true|undefined>} Resolves with true after a successful authentication.
+ */
 export async function initWebSocketHealth(instance) {
     const url = new URL(instance);
     const wsUrl = `${url.protocol === "https:" ? "wss" : "ws"}://${url.host}/api/websocket`;
     const accessToken = await getCurrentToken();
 
+    // No usable token yet: the user has not signed in to the page.
     if (!accessToken?.expires) {
         const token = await waitForToken(120000, 1000);
         logger.warn("Waiting for authentication with instance...");
@@ -111,10 +166,12 @@ export async function initWebSocketHealth(instance) {
         return;
     }
 
+    // Per-connection state. Every incoming message counts as activity.
     let lastActivityTime = Date.now();
     let authTimeout = null;
     let heartbeatTimer = null;
     let pingTimer = null;
+    // The Home Assistant websocket API requires a unique, increasing id per command.
     let msgId = 1;
 
     return new Promise((resolve, reject) => {
@@ -193,6 +250,8 @@ export async function initWebSocketHealth(instance) {
                 handleUnavailable(`WEBSKT | general error | ${error}`);
             };
 
+            // A deliberate close (closeWebSocket) only resolves its promise. Any
+            // other close counts as a connection loss.
             wsConnection.onclose = (event) => {
                 clearTimeout(authTimeout);
                 clearInterval(heartbeatTimer);
@@ -225,6 +284,19 @@ export async function initWebSocketHealth(instance) {
     });
 }
 
+/**
+ * Central handler for a lost or failed connection to the instance.
+ *
+ * - Shows the error page, except for an expired token, where a reload is enough.
+ * - Closes the websocket.
+ * - On failed authentication, stops and asks the user to sign in again.
+ * - Otherwise starts the retry loop (autoReconnect) and/or looks for another
+ *   reachable instance (automaticSwitching).
+ *
+ * Does nothing while a retry loop is already running.
+ *
+ * @param {string} reason Log message; a few fixed values change the behaviour (see above).
+ */
 export function handleUnavailable(reason) {
     if (retryingAvailability) {
         return;
@@ -258,6 +330,11 @@ export function handleUnavailable(reason) {
     if (config.get("automaticSwitching")) checkForAvailableInstance();
 }
 
+/**
+ * Probes the current instance up to WS_MAX_RETRIES + 1 times, WS_RETRY_DELAY ms
+ * apart. As soon as it answers with 200, the main window is rebuilt, which also
+ * starts a new websocket. Progress is shown on the error page.
+ */
 async function retryAvailabilityCheck() {
     if (retryingAvailability) return;
     retryingAvailability = true;
@@ -293,6 +370,10 @@ async function retryAvailabilityCheck() {
     }
 }
 
+/**
+ * Logs a failed attempt, updates the status line on the error page and waits
+ * WS_RETRY_DELAY ms before the next attempt (not after the last one).
+ */
 async function handleRetryAttempt(retryCount, mainWindow, errorMessage) {
     logger.error(`RETRY | webSocket retry ${retryCount}/${WS_MAX_RETRIES} failed | ${errorMessage}`);
 

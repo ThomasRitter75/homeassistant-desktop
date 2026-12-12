@@ -1,3 +1,6 @@
+/**
+ * Tray icon, its context menu and placing the attached window next to the tray.
+ */
 import { app, dialog, shell, globalShortcut, screen, Menu, Tray } from "electron";
 import logger from "electron-log";
 import Positioner from "electron-traywindow-positioner";
@@ -9,15 +12,29 @@ import { checkForUpdates, closeWebSocket, isWebSocketOpen } from "./networking.j
 import { getAutoStartStatus, modAutoLaunch } from "./power.js";
 
 let tray = undefined;
+// Set by "Quit"; only then does the window's close handler let it really close.
 let forceQuit = false;
+// Guards changePosition() against re-entry from the resize/move events it causes.
 let isChangingPosition = false;
 
 const __dirname = import.meta.dirname;
 const indexFile = `file://${__dirname}/../web/index.html`;
 
 
+/**
+ * Builds the tray context menu from the current settings. It is rebuilt on
+ * every right-click so the checkboxes are current; on Linux it is built only
+ * once at startup (see app.js).
+ *
+ * Many entries save a setting and then restart the app, because the change only
+ * takes effect in a new window.
+ *
+ * @returns {Electron.Menu} The menu.
+ */
 export function getMenu() {
     const mainWindow = getMainWindow();
+    // Instances section: open in browser, one checkbox per saved instance, add
+    // another one, automatic switching.
     const instancesMenu = [
         {
             label: "Open in Browser",
@@ -52,6 +69,8 @@ export function getMenu() {
                 type: "separator",
             },
             {
+                // Clearing currentInstance makes index.html show the setup form
+                // instead of navigating on.
                 label: "Add another Instance...",
                 click: async () => {
                     config.delete("currentInstance");
@@ -221,6 +240,8 @@ export function getMenu() {
                     ]
                 },
                 {
+                    // The frame can only be set when a window is created. Linux
+                    // creates a new window; the other platforms restart the app.
                     label: "Disable Window Frame",
                     type: "checkbox",
                     checked: config.get("disableFrame"),
@@ -235,7 +256,10 @@ export function getMenu() {
                         }
                     }
                 },
-                ...(process.platform === "linux" ? [{            
+                // Many Linux trays do not report the icon's position (bounds are 0).
+                // The user then picks the screen corner the tray is in, and
+                // changePosition() places the window there.
+                ...(process.platform === "linux" ? [{
                     label: "Linux Tray Position",
                     submenu: [
                         {   
@@ -305,6 +329,8 @@ export function getMenu() {
             label: "Detached Mode",
             submenu: [
                 {
+                    // Switching mode creates a new window with the size and
+                    // position saved for that mode.
                     label: "Use detached Window",
                     type: "checkbox",
                     checked: config.get("detachedMode"),
@@ -387,6 +413,10 @@ export function getMenu() {
             },
         },
         {
+            // Offers four levels of reset. Each one restarts the app afterwards.
+            // Soft: HTTP cache only. Hard: also cookies and local storage, so the
+            // user is signed out. Window: saved size, position and modes. Everything:
+            // all settings and storage.
             label: "⚠️ Clear Application Data",
             click: async () => {
                 dialog
@@ -437,6 +467,7 @@ export function getMenu() {
             type: "separator",
         },
         {
+            // The only way to really quit: forceQuit lets the window close.
             label: "Quit",
             click: () => {
                 if (isWebSocketOpen()) {
@@ -450,6 +481,18 @@ export function getMenu() {
 }
 
 
+/**
+ * Places the attached window next to the tray icon, inside the work area of the
+ * screen the tray is on.
+ *
+ * The taskbar side decides the placement: with a horizontal taskbar the window
+ * opens above or below the icon, with a vertical one beside it. If there is not
+ * enough room next to the icon, the window moves into the matching corner of
+ * the work area.
+ *
+ * @param {number} [targetWidth] Window width; defaults to the saved windowSize.
+ * @param {number} [targetHeight] Window height; defaults to the saved windowSize.
+ */
 export function changePosition(targetWidth, targetHeight) {
     if (isChangingPosition) {
         return;
@@ -471,8 +514,12 @@ export function changePosition(targetWidth, targetHeight) {
         const scaleFactor = displayNearestTray.scaleFactor;
         const workAreaLogical = displayNearestTray.workArea;
 
+        // Tray bounds in logical (DPI-independent) pixels, the unit window positions use.
         let trayLogical;
         let useFallbackTrayPosition = false;
+
+        // Linux tray without position info: assume a 24 px icon with an 8 px
+        // margin in the corner chosen under "Linux Tray Position".
 
         if (process.platform === "linux" && 
             (trayPhysicalBounds.width === 0 || trayPhysicalBounds.height === 0)) {
@@ -521,8 +568,10 @@ export function changePosition(targetWidth, targetHeight) {
             }
             
         } else {
+            // Windows and Linux report tray bounds in physical pixels, so they are
+            // divided by the display scale factor. macOS already reports logical pixels.
             trayLogical = {
-                x: process.platform === 'win32' || process.platform === 'linux' 
+                x: process.platform === 'win32' || process.platform === 'linux'
                     ? Math.round(trayPhysicalBounds.x / scaleFactor) 
                     : trayPhysicalBounds.x,
                 y: process.platform === 'win32' || process.platform === 'linux' 
@@ -537,7 +586,8 @@ export function changePosition(targetWidth, targetHeight) {
             };
         }
 
-        const taskBarPosition = useFallbackTrayPosition 
+        // Which screen edge the taskbar / menu bar is on: "top", "bottom", "left" or "right".
+        const taskBarPosition = useFallbackTrayPosition
             ? (config.get("linuxTrayPosition") === "top-left" || config.get("linuxTrayPosition") === "top-right" ? "top" : "bottom")
             : Positioner.getTaskbarPosition(trayPhysicalBounds);
 
@@ -595,6 +645,10 @@ export function changePosition(targetWidth, targetHeight) {
     }
 }
 
+/**
+ * Creates the tray icon once, with handlers for left click (show / hide the
+ * window) and right click (open the menu). Further calls do nothing.
+ */
 export function createTray() {
     if (tray && !tray.isDestroyed()) {
         return;
@@ -602,6 +656,8 @@ export function createTray() {
 
     logger.info("Initialized Tray menu");
     let iconName = config.get("userTrayIcon");
+    // macOS needs a template image ("…Template.png"), which the system tints to
+    // match the menu bar, so the Windows default is swapped for it.
     if (process.platform === "darwin" && iconName === "IconWin.png") {
         config.set("userTrayIcon", "IconTemplate.png");
         iconName = "IconTemplate.png";
@@ -630,6 +686,7 @@ export function createTray() {
         }
     });
 
+    // Right click hides the attached window, so it does not cover the menu.
     tray.on("right-click", () => {
         const mainWindow = getMainWindow();
 
@@ -648,6 +705,7 @@ export function createTray() {
     });
 }
 
+/** Removes the tray icon. Not called anywhere at present. */
 export function destroyTray() {
     if (tray && !tray.isDestroyed()) {
         tray.destroy();
@@ -655,6 +713,11 @@ export function destroyTray() {
     tray = undefined;
 }
 
+/**
+ * Saves the chosen tray icon and applies it at once.
+ *
+ * @param {string} iconName File name in src/assets.
+ */
 function changeIcon(iconName) {
     config.set("userTrayIcon", iconName);
     tray.setImage(
@@ -663,10 +726,12 @@ function changeIcon(iconName) {
     logger.info(`Changed tray icon to ${iconName}`);
 }
 
+/** @returns {boolean} true once "Quit" was chosen and the window may close. */
 export function forceQuitStatus() {
     return forceQuit;
 }
 
+/** @returns {Electron.Tray|undefined} The tray icon, if it has been created. */
 export function getMainTray() {
     return tray;
 }
