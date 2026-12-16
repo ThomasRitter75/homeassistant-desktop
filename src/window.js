@@ -21,6 +21,7 @@ import { isWebSocketOpen, initWebSocketHealth, closeWebSocket } from "./networki
 import { changePosition, createTray } from "./menu.js";
 import { showError, initWindowBounds, findSavedPosition, savePosition, clampWinSize, validateBounds } from "./display.js";
 import { currentInstance } from "./instance.js";
+import { refreshPanels, hasPanels } from "./panels.js";
 
 // True while did-fail-load is reloading the page, so failures are not handled twice.
 let winIsReloading = false;
@@ -140,7 +141,8 @@ function handleDisplayChange() {
 	boundsTimeout = null;
 	clearTimeout(displayChangeTimeout);
 
-	displayChangeTimeout = setTimeout(() => {
+	displayChangeTimeout = setTimeout(async () => {
+		await refreshPanels();
 		displayChangeTimeout = null;
 		if (!mainWindow || mainWindow.isDestroyed() || mainWindow.isFullScreen()) {
 			return;
@@ -507,6 +509,8 @@ export async function createMainWindow(show = false) {
 
 		createTray();
 
+		await refreshPanels();
+
 		isFullyInitialized = true;
 		return mainWindow;
 
@@ -584,6 +588,12 @@ export function showWindow() {
 			if (now - lastPositionChangeTime > 200) {
 				lastPositionChangeTime = now;
 				changePosition();
+			}
+			// At login the panel can start later than this app.
+			if (!hasPanels()) {
+				refreshPanels().then((isChanged) => {
+					if (isChanged && !config.get("detachedMode")) changePosition();
+				});
 			}
 		}
 

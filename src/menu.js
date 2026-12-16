@@ -9,6 +9,7 @@ import { currentInstance } from './instance.js';
 import { getMainWindow, showWindow, createMainWindow, toggleFullScreen } from './window.js'; 
 import { registerKeyboardShortcut, unregisterKeyboardShortcut } from "./shortcuts.js";
 import { checkForUpdates, closeWebSocket, isWebSocketOpen } from "./networking.js";
+import { getWorkArea } from "./panels.js";
 import { getAutoStartStatus, modAutoLaunch } from "./power.js";
 
 let tray = undefined;
@@ -509,7 +510,9 @@ export function changePosition(targetWidth, targetHeight) {
         const trayPhysicalBounds = tray.getBounds();        
         const displayNearestTray = screen.getDisplayMatching(trayPhysicalBounds);
         const scaleFactor = displayNearestTray.scaleFactor;
-        const workAreaLogical = displayNearestTray.workArea;
+        const workAreaLogical = getWorkArea(displayNearestTray);
+        // A window taller than the free space would cover the panel.
+        targetHeight = Math.min(targetHeight, workAreaLogical.height);
 
         // Tray bounds in logical (DPI-independent) pixels, the unit window positions use.
         let trayLogical;
