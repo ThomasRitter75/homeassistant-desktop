@@ -53,6 +53,23 @@ export async function showSleep(isSleeping, winInstance) {
 }
 
 /**
+ * Checks whether enough of a window would be on a screen to see and grab it: at
+ * least 50 px in both directions. The corner itself may lie slightly outside.
+ *
+ * @param {Electron.Rectangle} rect Window position and size.
+ * @returns {boolean} true if the window would be reachable.
+ */
+export function isOnScreen({ x, y, width, height }) {
+    const minVisible = 50;
+
+    return screen.getAllDisplays().some(({ bounds }) => {
+        const overlapX = Math.min(x + width, bounds.x + bounds.width) - Math.max(x, bounds.x);
+        const overlapY = Math.min(y + height, bounds.y + bounds.height) - Math.max(y, bounds.y);
+        return overlapX >= minVisible && overlapY >= minVisible;
+    });
+}
+
+/**
  * Moves a new window to its saved position. If there is none, or it is invalid
  * or off every screen (e.g. after unplugging a monitor), the window is centred
  * on the primary display. Only the position is set, not the size.
@@ -81,13 +98,7 @@ export function initWindowBounds(winInstance, defaultWidth = 420, defaultHeight 
         // Versions up to 1.7.2 could save [null, null]. Number(null) is 0, so the
         // values are checked without converting them.
         if (Number.isFinite(potentialX) && Number.isFinite(potentialY)) {
-            const displayNearestWindow = screen.getDisplayNearestPoint({ x: potentialX, y: potentialY });
-            const bounds = displayNearestWindow.bounds;
-
-            const isVisibleX = (potentialX >= bounds.x) && (potentialX <= bounds.x + bounds.width);
-            const isVisibleY = (potentialY >= bounds.y) && (potentialY <= bounds.y + bounds.height);
-
-            if (isVisibleX && isVisibleY) {
+            if (isOnScreen({ x: potentialX, y: potentialY, width: defaultWidth, height: defaultHeight })) {
                 targetX = potentialX;
                 targetY = potentialY;
             } else {

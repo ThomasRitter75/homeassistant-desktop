@@ -12,14 +12,14 @@
  * user straight on to the saved instance.
  */
 
-import { shell, BrowserWindow } from "electron";
+import { shell, screen, BrowserWindow } from "electron";
 import { join } from "node:path";
 import logger from "electron-log";
 import config from "../config.js";
 import { forceQuitStatus } from "./menu.js";
 import { isWebSocketOpen, initWebSocketHealth, closeWebSocket } from "./networking.js";
 import { changePosition, createTray } from "./menu.js";
-import { showError, initWindowBounds, clampWinSize, validateBounds } from "./display.js";
+import { showError, initWindowBounds, isOnScreen, clampWinSize, validateBounds } from "./display.js";
 import { currentInstance } from "./instance.js";
 
 // True while did-fail-load is reloading the page, so failures are not handled twice.
@@ -43,11 +43,76 @@ const MAX_SHOW_RETRIES = 10;
 let lastPositionChangeTime = 0;
 // Debounce timer for saving the size after a resize on Linux.
 let resizeTimeout = null;
+// Debounce timer for saving the position after a move on Linux.
+let moveTimeout = null;
+// [x, y] where the app or the window manager put the window because the saved
+// position was not available. It is not the user's choice, so it is never saved.
+let fallbackPosition = null;
+// Runs while the screen layout changes (Linux); position changes are ignored then.
+let displayChangeTimeout = null;
 // Size to fall back on when validateBounds() rejects the window size. Read once at module load.
 const defaultSize = config.get("windowSize") || [420, 460];
 
 const __dirname = import.meta.dirname;
 const indexFile = `file://${__dirname}/../web/index.html`;
+
+/** True if two [x, y] positions are equal, apart from rounding under fractional scaling. */
+function isSamePosition(a, b) {
+	return Array.isArray(a) && Array.isArray(b) && Math.abs(a[0] - b[0]) <= 1 && Math.abs(a[1] - b[1]) <= 1;
+}
+
+/** Saves the position of the detached window, unless it is unchanged or a fallback. */
+function saveDetachedPosition() {
+	if (!mainWindow || mainWindow.isDestroyed() || mainWindow.isFullScreen() || !config.get("detachedMode")) {
+		return;
+	}
+	const position = mainWindow.getPosition();
+	if (isSamePosition(position, config.get("windowPosition")) || isSamePosition(position, fallbackPosition)) {
+		return;
+	}
+	fallbackPosition = null;
+	config.set("windowPosition", position);
+}
+
+/**
+ * Keeps the saved position when screens come and go (Linux). Locking the screen can
+ * switch monitors off, and after a reboot some appear only once the app is running.
+ * The window manager then moves the window, which must not be saved as the user's
+ * choice. Two seconds after the last change the window returns to its saved
+ * position, if that is on a screen again.
+ */
+function handleDisplayChange() {
+	clearTimeout(moveTimeout);
+	moveTimeout = null;
+	clearTimeout(displayChangeTimeout);
+
+	displayChangeTimeout = setTimeout(() => {
+		displayChangeTimeout = null;
+		if (!mainWindow || mainWindow.isDestroyed() || mainWindow.isFullScreen()) {
+			return;
+		}
+		if (!config.get("detachedMode")) {
+			changePosition();
+			return;
+		}
+
+		const savedPosition = config.get("windowPosition");
+		const current = mainWindow.getPosition();
+		if (!Array.isArray(savedPosition) || isSamePosition(savedPosition, current)) {
+			return;
+		}
+
+		const [x, y] = savedPosition;
+		const [width, height] = config.get("windowSizeDetached") || mainWindow.getSize();
+		if (Number.isFinite(x) && Number.isFinite(y) && isOnScreen({ x, y, width, height })) {
+			mainWindow.setBounds({ x, y, width, height });
+			fallbackPosition = null;
+			logger.info(`DISPLAY | Window returned to its saved position | x=${x}, y=${y}`);
+		} else {
+			fallbackPosition = current;
+		}
+	}, 2000);
+}
 
 /**
  * Attaches all event handlers to a newly created main window.
@@ -201,29 +266,32 @@ export function registerWindowListeners(mainWindow) {
 		}
 	});
 
-	// Linux only, where "moved" is not reliable: save the position, at most every
-	// 800 ms. In attached mode the window snaps back next to the tray.
+	// Linux only, where "moved" is not reliable. Detached mode saves the position
+	// once the window has not moved for 300 ms: while a window is being shown, the
+	// window manager briefly reports a wrong position. In attached mode the window
+	// snaps back next to the tray, at most every 800 ms.
 	mainWindow.on("move", () => {
-		if (isAdjustingBounds) {
+		if (isAdjustingBounds || displayChangeTimeout) {
 			return;
 		}
 		if (process.platform === "linux") {
+			if (config.get("detachedMode")) {
+				clearTimeout(moveTimeout);
+				moveTimeout = setTimeout(() => {
+					moveTimeout = null;
+					saveDetachedPosition();
+				}, 300);
+				return;
+			}
+
 			const now = Date.now();
 			if (now - lastPositionChangeTime < 800) {
 				return;
 			}
 			lastPositionChangeTime = now;
 
-			const finalPosition = mainWindow.getPosition();
 			const currentSize = mainWindow.getSize();
-			
-			if (config.get("detachedMode")) {
-				config.set("windowPosition", finalPosition);
-			} else {
-				config.set("windowPosition", finalPosition);
-				changePosition(currentSize[0], currentSize[1]);
-			}
-			return;
+			changePosition(currentSize[0], currentSize[1]);
 		}
 	});
 
@@ -360,7 +428,14 @@ export async function createMainWindow(show = false) {
 		// The window is created at 420×460 and only then moved to the saved position
 		// (or centred) and resized to the saved size below.
 		const position = initWindowBounds(mainWindow, initialWidth, initialHeight, savedPos);
+		fallbackPosition = isSamePosition([position.x, position.y], savedPos) ? null : [position.x, position.y];
 		mainWindowLoaded = false;
+
+		if (process.platform === "linux" && screen.listenerCount("display-added", handleDisplayChange) === 0) {
+			screen.on("display-added", handleDisplayChange);
+			screen.on("display-removed", handleDisplayChange);
+			screen.on("display-metrics-changed", handleDisplayChange);
+		}
 
 		const tryLoadURL = registerWindowListeners(mainWindow);
 
@@ -383,7 +458,9 @@ export async function createMainWindow(show = false) {
 						config.set("windowSizeDetached", [finalWidth, finalHeight]);
 					}
 				} else {
-					config.set("windowPosition", mainWindow.getPosition());
+					if (!config.has("windowPosition")) {
+						config.set("windowPosition", mainWindow.getPosition());
+					}
 					config.set("windowSizeDetached", mainWindow.getSize());
 					logger.info("Window initialized with detached mode defaults");
 				}
