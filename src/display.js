@@ -75,7 +75,7 @@ export function isOnScreen({ x, y, width, height }) {
  *
  * @returns {string} Key for windowPositionsByLayout.
  */
-function getLayoutKey() {
+export function getLayoutKey() {
     return screen.getAllDisplays()
         .map(({ id, bounds }) => `${id}@${bounds.x},${bounds.y},${bounds.width}x${bounds.height}`)
         .sort()

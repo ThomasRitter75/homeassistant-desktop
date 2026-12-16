@@ -19,7 +19,7 @@ import config from "../config.js";
 import { forceQuitStatus } from "./menu.js";
 import { isWebSocketOpen, initWebSocketHealth, closeWebSocket } from "./networking.js";
 import { changePosition, createTray } from "./menu.js";
-import { showError, initWindowBounds, findSavedPosition, savePosition, clampWinSize, validateBounds } from "./display.js";
+import { showError, initWindowBounds, findSavedPosition, savePosition, getLayoutKey, clampWinSize, validateBounds } from "./display.js";
 import { currentInstance } from "./instance.js";
 import { refreshPanels, hasPanels } from "./panels.js";
 
@@ -51,6 +51,8 @@ let fallbackPosition = null;
 let lastAttachedPosition = null;
 // Runs while the screen layout changes (Linux); size and position changes are ignored then.
 let displayChangeTimeout = null;
+// Monitor arrangement the window was last placed for, see getLayoutKey().
+let placedLayout = null;
 // Size to fall back on when validateBounds() rejects the window size. Read once at module load.
 const defaultSize = config.get("windowSize") || [420, 460];
 
@@ -113,6 +115,12 @@ function handleBoundsChange() {
 		if (!mainWindow || mainWindow.isDestroyed() || mainWindow.isFullScreen()) {
 			return;
 		}
+		// The window manager can move the window before Electron reports the new
+		// monitor arrangement. That move is not the user's choice.
+		if (getLayoutKey() !== placedLayout) {
+			handleDisplayChange();
+			return;
+		}
 		const isResized = saveSize();
 
 		if (config.get("detachedMode")) {
@@ -144,6 +152,7 @@ function handleDisplayChange() {
 	displayChangeTimeout = setTimeout(async () => {
 		await refreshPanels();
 		displayChangeTimeout = null;
+		placedLayout = getLayoutKey();
 		if (!mainWindow || mainWindow.isDestroyed() || mainWindow.isFullScreen()) {
 			return;
 		}
@@ -161,6 +170,7 @@ function handleDisplayChange() {
 			return;
 		}
 		fallbackPosition = null;
+		savePosition(savedPosition, [width, height]);
 		if (!isSamePosition(savedPosition, current)) {
 			const [x, y] = savedPosition;
 			mainWindow.setBounds({ x, y, width, height });
@@ -415,8 +425,9 @@ export async function createMainWindow(show = false) {
 		const initialWidth = detachedMode && savedDetachedSize ? savedDetachedSize[0] : (savedSize ? savedSize[0] : 420);
 		const initialHeight = detachedMode && savedDetachedSize ? savedDetachedSize[1] : (savedSize ? savedSize[1] : 460);
 		const savedPos = findSavedPosition(initialWidth, initialHeight);
-		// Position from a version that did not save the monitor: add it now.
-		if (detachedMode && savedPos && !config.has("windowPositionOnDisplay")) {
+		placedLayout = getLayoutKey();
+		// The position may come from another arrangement: save it for this one, too.
+		if (detachedMode && savedPos) {
 			savePosition(savedPos, [initialWidth, initialHeight]);
 		}
 
