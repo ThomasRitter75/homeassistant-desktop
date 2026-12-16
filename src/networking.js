@@ -342,7 +342,6 @@ async function retryAvailabilityCheck() {
     try {
         const instance = currentInstance();
         let retryCount = 0;
-        const mainWindow = getMainWindow();
         if (wsConnection) {
             closeWebSocket("retrying availability");
         }
@@ -352,14 +351,14 @@ async function retryAvailabilityCheck() {
                 const statusCode = await getResponse(instance, 8000);
                 if (statusCode === 200) {
                     logger.info("Connection re-established!");
-                    mainWindow.webContents.send("retry-success", "Instance alive, reconnecting...");
+                    sendToWindow("retry-success", "Instance alive, reconnecting...");
                     retryingAvailability = false;
                     await reinitMainWindow();
                     break;
                 }
                 throw new Error(`Status ${statusCode}`);
             } catch (error) {
-                await handleRetryAttempt(retryCount, mainWindow, error.message);
+                await handleRetryAttempt(retryCount, error.message);
                 retryCount++;
             }
         }
@@ -370,18 +369,26 @@ async function retryAvailabilityCheck() {
     }
 }
 
+/** Sends a message to the page in the current window. The window can be replaced while retrying. */
+function sendToWindow(channel, message) {
+    const mainWindow = getMainWindow();
+    if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send(channel, message);
+    }
+}
+
 /**
  * Logs a failed attempt, updates the status line on the error page and waits
  * WS_RETRY_DELAY ms before the next attempt (not after the last one).
  */
-async function handleRetryAttempt(retryCount, mainWindow, errorMessage) {
+async function handleRetryAttempt(retryCount, errorMessage) {
     logger.error(`RETRY | webSocket retry ${retryCount}/${WS_MAX_RETRIES} failed | ${errorMessage}`);
 
     if (retryCount === WS_MAX_RETRIES) {
         logger.error("RETRY | cannot automatically connect to instance");
-        mainWindow.webContents.send("retry-update", "Unable to connect to instance!");
+        sendToWindow("retry-update", "Unable to connect to instance!");
     } else {
-        mainWindow.webContents.send("retry-update", `Trying to reconnect ${retryCount} of ${WS_MAX_RETRIES}`);
+        sendToWindow("retry-update", `Trying to reconnect ${retryCount} of ${WS_MAX_RETRIES}`);
         await new Promise((retry) => setTimeout(retry, WS_RETRY_DELAY));
     }
 }

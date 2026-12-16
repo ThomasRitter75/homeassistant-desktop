@@ -32,7 +32,8 @@ const indexFile = `file://${__dirname}/../web/index.html`;
  * @returns {Electron.Menu} The menu.
  */
 export function getMenu() {
-    const mainWindow = getMainWindow();
+    // The menu can outlive the window (on Linux it is built only once), so every
+    // handler asks for the current window instead of keeping a reference.
     // Instances section: open in browser, one checkbox per saved instance, add
     // another one, automatic switching.
     const instancesMenu = [
@@ -58,8 +59,8 @@ export function getMenu() {
                 checked: currentInstance() === e,
                 click: async () => {
                     currentInstance(e);
-                    await mainWindow.loadURL(e);
-                    mainWindow.show();
+                    await getMainWindow()?.loadURL(e);
+                    getMainWindow()?.show();
                 },
             });
         });
@@ -74,8 +75,8 @@ export function getMenu() {
                 label: "Add another Instance...",
                 click: async () => {
                     config.delete("currentInstance");
-                    await mainWindow.loadURL(indexFile);
-                    mainWindow.show();
+                    await getMainWindow()?.loadURL(indexFile);
+                    getMainWindow()?.show();
                 },
             },
             {
@@ -97,8 +98,8 @@ export function getMenu() {
             label: "Show/Hide Window",
             visible: process.platform === "linux",
             click: () => {
-                if (mainWindow.isVisible()) {
-                    mainWindow.hide();
+                if (getMainWindow()?.isVisible()) {
+                    getMainWindow()?.hide();
                 } else {
                     showWindow();
                 }
@@ -118,9 +119,9 @@ export function getMenu() {
             checked: config.get("stayOnTop"),
             click: () => {
                 config.set("stayOnTop", !config.get("stayOnTop"));
-                mainWindow.setAlwaysOnTop(config.get("stayOnTop"));
+                getMainWindow()?.setAlwaysOnTop(config.get("stayOnTop"));
 
-                if (mainWindow.isAlwaysOnTop()) {
+                if (getMainWindow()?.isAlwaysOnTop()) {
                     showWindow();
                 }
             },
@@ -248,7 +249,6 @@ export function getMenu() {
                     click: async () => {
                         config.set("disableFrame", !config.get("disableFrame"));
                         if (process.platform === "linux") {
-                            mainWindow.hide();
                             await createMainWindow(config.get("disableFrame"));
                         } else {
                             app.relaunch({ args: process.argv.slice(1) });
@@ -332,7 +332,6 @@ export function getMenu() {
                     checked: config.get("detachedMode"),
                     click: async () => {
                         config.set("detachedMode", !config.get("detachedMode"));
-                        mainWindow.hide();
                         await createMainWindow(config.get("detachedMode"));
                     }
                 },
@@ -425,12 +424,12 @@ export function getMenu() {
                         const actions = {
                             0: async () => {
                                 logger.info("Frontend cache cleared!");
-                                await mainWindow.webContents.session.clearCache();
+                                await getMainWindow().webContents.session.clearCache();
                             },
                             1: async () => {
                                 logger.info("Cache and session storage deleted!");
-                                await mainWindow.webContents.session.clearCache();
-                                await mainWindow.webContents.session.clearStorageData();
+                                await getMainWindow().webContents.session.clearCache();
+                                await getMainWindow().webContents.session.clearStorageData();
                             },
                             2: async () => {
                                 logger.info("Window position and size reset!");
@@ -443,8 +442,8 @@ export function getMenu() {
                             3: async () => {
                                 logger.info("All application data reset!");
                                 config.clear();
-                                await mainWindow.webContents.session.clearCache();
-                                await mainWindow.webContents.session.clearStorageData();
+                                await getMainWindow().webContents.session.clearCache();
+                                await getMainWindow().webContents.session.clearStorageData();
                             }
                         };
                         const action = actions[res.response];

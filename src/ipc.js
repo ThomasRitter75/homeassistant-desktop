@@ -104,12 +104,13 @@ export async function getCurrentToken(maxRetries = 3, delayMs = 500) {
  * @returns {Promise<{access_token: string, expires: number}|null>} Token, or null on timeout or error.
  */
 export async function waitForToken(maxWaitMs = 120000, pollIntervalMs = 1000) {
-    const mainWindow = getMainWindow();
-    if (!mainWindow) return null;
+    if (!getMainWindow()) return null;
 
     const startTime = Date.now();
 
     while (Date.now() - startTime < maxWaitMs) {
+        // The user can switch modes while signing in, which replaces the window.
+        const mainWindow = getMainWindow();
         try {
             const tokens = await mainWindow.webContents.executeJavaScript(`
                 (() => {
@@ -129,6 +130,10 @@ export async function waitForToken(maxWaitMs = 120000, pollIntervalMs = 1000) {
 
             await new Promise(resolve => setTimeout(resolve, pollIntervalMs));
         } catch (error) {
+            if (!mainWindow || mainWindow !== getMainWindow()) {
+                await new Promise(resolve => setTimeout(resolve, pollIntervalMs));
+                continue;
+            }
             logger.error(`TKNFET | error polling for frontend token | ${error}`);
             return null;
         }

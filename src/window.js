@@ -391,8 +391,8 @@ export function registerWindowListeners(mainWindow) {
 }
 
 /**
- * Creates the main window, restores the saved size and position, loads
- * index.html and creates the tray icon if it does not exist yet.
+ * Creates the main window in place of an existing one, restores the saved size and
+ * position, loads index.html and creates the tray icon if it does not exist yet.
  *
  * The window starts hidden; showWindow() makes it visible.
  *
@@ -414,6 +414,14 @@ export async function createMainWindow(show = false) {
 		const initialWidth = detachedMode && savedDetachedSize ? savedDetachedSize[0] : (savedSize ? savedSize[0] : 420);
 		const initialHeight = detachedMode && savedDetachedSize ? savedDetachedSize[1] : (savedSize ? savedSize[1] : 460);
 		const savedPos = config.get("windowPosition");
+
+		// Only one window may exist. A window that is merely hidden would keep its
+		// page, and with it the connection to Home Assistant, running.
+		if (mainWindow && !mainWindow.isDestroyed()) {
+			clearTimeout(boundsTimeout);
+			boundsTimeout = null;
+			mainWindow.destroy();
+		}
 
 		logger.info("Loading main window...");
 		mainWindow = new BrowserWindow({
