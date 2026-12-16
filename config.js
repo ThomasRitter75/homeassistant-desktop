@@ -5,7 +5,9 @@
  * Keys that are set at runtime and have no default:
  * - currentInstance: index into allInstances of the active instance
  * - windowSize / windowSizeDetached: [width, height] for attached / detached mode
- * - windowPosition: [x, y] of the window
+ * - windowPosition: last position [x, y] the user chose for the detached window
+ * - windowPositionOnDisplay: {id, x, y}, the same position relative to its monitor
+ * - windowPositionsByLayout: position [x, y] per monitor arrangement, see getLayoutKey() in src/display.js
  * - linuxTrayPosition: fallback tray corner on Linux ("top-left", "top-right", "bottom-left", "bottom-right")
  */
 //const Store = require('electron-store');

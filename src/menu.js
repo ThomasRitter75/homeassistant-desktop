@@ -436,6 +436,8 @@ export function getMenu() {
                                 config.delete("windowSizeDetached");
                                 config.delete("windowSize");
                                 config.delete("windowPosition");
+                                config.delete("windowPositionOnDisplay");
+                                config.delete("windowPositionsByLayout");
                                 config.delete("fullScreen");
                                 config.delete("detachedMode");
                             },

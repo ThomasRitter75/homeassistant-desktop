@@ -19,7 +19,7 @@ import config from "../config.js";
 import { forceQuitStatus } from "./menu.js";
 import { isWebSocketOpen, initWebSocketHealth, closeWebSocket } from "./networking.js";
 import { changePosition, createTray } from "./menu.js";
-import { showError, initWindowBounds, isOnScreen, clampWinSize, validateBounds } from "./display.js";
+import { showError, initWindowBounds, findSavedPosition, savePosition, clampWinSize, validateBounds } from "./display.js";
 import { currentInstance } from "./instance.js";
 
 // True while did-fail-load is reloading the page, so failures are not handled twice.
@@ -86,11 +86,12 @@ function saveSize() {
 /** Saves the position of the detached window, unless it is unchanged or a fallback. */
 function saveDetachedPosition() {
 	const position = mainWindow.getPosition();
-	if (isSamePosition(position, config.get("windowPosition")) || isSamePosition(position, fallbackPosition)) {
+	const size = mainWindow.getSize();
+	if (isSamePosition(position, findSavedPosition(...size)) || isSamePosition(position, fallbackPosition)) {
 		return;
 	}
 	fallbackPosition = null;
-	config.set("windowPosition", position);
+	savePosition(position, size);
 }
 
 /**
@@ -131,8 +132,8 @@ function handleBoundsChange() {
  * Keeps the saved position when screens come and go (Linux). Locking the screen can
  * switch monitors off, and after a reboot some appear only once the app is running.
  * The window manager then moves the window, which must not be saved as the user's
- * choice. Two seconds after the last change the window returns to its saved
- * position, if that is on a screen again.
+ * choice. Two seconds after the last change the window goes to the position that
+ * findSavedPosition() has for the new arrangement, if any.
  */
 function handleDisplayChange() {
 	clearTimeout(boundsTimeout);
@@ -149,20 +150,19 @@ function handleDisplayChange() {
 			return;
 		}
 
-		const savedPosition = config.get("windowPosition");
 		const current = mainWindow.getPosition();
-		if (!Array.isArray(savedPosition) || isSamePosition(savedPosition, current)) {
+		const [width, height] = config.get("windowSizeDetached") || mainWindow.getSize();
+		const savedPosition = findSavedPosition(width, height);
+		if (!savedPosition) {
+			fallbackPosition = current;
+			logger.info(`DISPLAY | No saved position for this monitor arrangement | x=${current[0]}, y=${current[1]}`);
 			return;
 		}
-
-		const [x, y] = savedPosition;
-		const [width, height] = config.get("windowSizeDetached") || mainWindow.getSize();
-		if (Number.isFinite(x) && Number.isFinite(y) && isOnScreen({ x, y, width, height })) {
+		fallbackPosition = null;
+		if (!isSamePosition(savedPosition, current)) {
+			const [x, y] = savedPosition;
 			mainWindow.setBounds({ x, y, width, height });
-			fallbackPosition = null;
-			logger.info(`DISPLAY | Window returned to its saved position | x=${x}, y=${y}`);
-		} else {
-			fallbackPosition = current;
+			logger.info(`DISPLAY | Window moved to its saved position | x=${x}, y=${y}`);
 		}
 	}, 2000);
 }
@@ -335,11 +335,10 @@ export function registerWindowListeners(mainWindow) {
 			return; 
 		}
 
-		const finalPosition = mainWindow.getPosition();
 		const currentSize = mainWindow.getSize();
 
 		if (config.get("detachedMode")) {
-			config.set("windowPosition", finalPosition);
+			savePosition(mainWindow.getPosition(), mainWindow.getSize());
 		} else {
 			isAdjustingBounds = true;
 			try {
@@ -413,7 +412,11 @@ export async function createMainWindow(show = false) {
 		const detachedMode = config.get("detachedMode");
 		const initialWidth = detachedMode && savedDetachedSize ? savedDetachedSize[0] : (savedSize ? savedSize[0] : 420);
 		const initialHeight = detachedMode && savedDetachedSize ? savedDetachedSize[1] : (savedSize ? savedSize[1] : 460);
-		const savedPos = config.get("windowPosition");
+		const savedPos = findSavedPosition(initialWidth, initialHeight);
+		// Position from a version that did not save the monitor: add it now.
+		if (detachedMode && savedPos && !config.has("windowPositionOnDisplay")) {
+			savePosition(savedPos, [initialWidth, initialHeight]);
+		}
 
 		// Only one window may exist. A window that is merely hidden would keep its
 		// page, and with it the connection to Home Assistant, running.
@@ -475,7 +478,7 @@ export async function createMainWindow(show = false) {
 					}
 				} else {
 					if (!config.has("windowPosition")) {
-						config.set("windowPosition", mainWindow.getPosition());
+						savePosition(mainWindow.getPosition(), mainWindow.getSize());
 					}
 					config.set("windowSizeDetached", mainWindow.getSize());
 					logger.info("Window initialized with detached mode defaults");

@@ -4,6 +4,7 @@
  */
 import { screen } from "electron";
 import logger from "electron-log";
+import config from "../config.js";
 import { currentInstance } from './instance.js';
 
 const __dirname = import.meta.dirname;
@@ -67,6 +68,64 @@ export function isOnScreen({ x, y, width, height }) {
         const overlapY = Math.min(y + height, bounds.y + bounds.height) - Math.max(y, bounds.y);
         return overlapX >= minVisible && overlapY >= minVisible;
     });
+}
+
+/**
+ * Identifies the current monitor arrangement: which monitors are on, and where.
+ *
+ * @returns {string} Key for windowPositionsByLayout.
+ */
+function getLayoutKey() {
+    return screen.getAllDisplays()
+        .map(({ id, bounds }) => `${id}@${bounds.x},${bounds.y},${bounds.width}x${bounds.height}`)
+        .sort()
+        .join("|");
+}
+
+/**
+ * Finds the position for the detached window in the current monitor arrangement.
+ * Absolute coordinates lose their meaning when monitors are rearranged or switched
+ * off, so the first of these that is on a screen is used:
+ * 1. the position the user last chose in exactly this arrangement,
+ * 2. the same spot on the same monitor as in the last arrangement,
+ * 3. the plain windowPosition, if it was saved by a version without 1. and 2.
+ *
+ * @param {number} width Window width.
+ * @param {number} height Window height.
+ * @returns {[number, number]|null} [x, y], or null if nothing fits.
+ */
+export function findSavedPosition(width, height) {
+    const isUsable = (position) => Array.isArray(position)
+        && Number.isFinite(position[0]) && Number.isFinite(position[1])
+        && isOnScreen({ x: position[0], y: position[1], width, height });
+
+    const inThisLayout = (config.get("windowPositionsByLayout") || {})[getLayoutKey()];
+    if (isUsable(inThisLayout)) return inThisLayout;
+
+    const onDisplay = config.get("windowPositionOnDisplay");
+    if (onDisplay) {
+        const display = screen.getAllDisplays().find(({ id }) => id === onDisplay.id);
+        const position = display && [display.bounds.x + onDisplay.x, display.bounds.y + onDisplay.y];
+        return isUsable(position) ? position : null;
+    }
+
+    const lastPosition = config.get("windowPosition");
+    return isUsable(lastPosition) ? lastPosition : null;
+}
+
+/**
+ * Saves the position of the detached window for the current monitor arrangement.
+ *
+ * @param {[number, number]} position [x, y].
+ * @param {[number, number]} size [width, height], to find the monitor the window is on.
+ */
+export function savePosition([x, y], [width, height]) {
+    const { id, bounds } = screen.getDisplayMatching({ x, y, width, height });
+
+    config.set("windowPosition", [x, y]);
+    config.set("windowPositionOnDisplay", { id, x: x - bounds.x, y: y - bounds.y });
+    // Set as a whole object: electron-store would read dots in a key as a path.
+    config.set("windowPositionsByLayout", { ...config.get("windowPositionsByLayout"), [getLayoutKey()]: [x, y] });
 }
 
 /**
