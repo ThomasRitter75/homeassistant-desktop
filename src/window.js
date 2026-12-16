@@ -41,14 +41,14 @@ let showWindowRetries = 0;
 const MAX_SHOW_RETRIES = 10;
 // Time of the last changePosition() call, used to throttle repositioning.
 let lastPositionChangeTime = 0;
-// Debounce timer for saving the size after a resize on Linux.
-let resizeTimeout = null;
-// Debounce timer for saving the position after a move on Linux.
-let moveTimeout = null;
+// Debounce timer for handling a resize or move on Linux, see handleBoundsChange().
+let boundsTimeout = null;
 // [x, y] where the app or the window manager put the window because the saved
 // position was not available. It is not the user's choice, so it is never saved.
 let fallbackPosition = null;
-// Runs while the screen layout changes (Linux); position changes are ignored then.
+// [x, y] where the attached window was after the last move (Linux), see handleBoundsChange().
+let lastAttachedPosition = null;
+// Runs while the screen layout changes (Linux); size and position changes are ignored then.
 let displayChangeTimeout = null;
 // Size to fall back on when validateBounds() rejects the window size. Read once at module load.
 const defaultSize = config.get("windowSize") || [420, 460];
@@ -61,17 +61,70 @@ function isSamePosition(a, b) {
 	return Array.isArray(a) && Array.isArray(b) && Math.abs(a[0] - b[0]) <= 1 && Math.abs(a[1] - b[1]) <= 1;
 }
 
+/**
+ * Saves the size for the current mode after a resize on Linux.
+ *
+ * With fractional scaling, a size that was set comes back 1 or 2 px larger. Saving
+ * and setting that value again would make the window grow step by step. A
+ * difference of up to 3 px is therefore treated as rounding, not as a resize.
+ *
+ * @returns {boolean} true if the size was new and has been saved.
+ */
+function saveSize() {
+	const key = config.get("detachedMode") ? "windowSizeDetached" : "windowSize";
+	const size = mainWindow.getSize();
+	const savedSize = config.get(key);
+
+	if (Array.isArray(savedSize) && Math.abs(size[0] - savedSize[0]) <= 3 && Math.abs(size[1] - savedSize[1]) <= 3) {
+		return false;
+	}
+	config.set(key, size);
+	logger.info("Window size saved successfully!");
+	return true;
+}
+
 /** Saves the position of the detached window, unless it is unchanged or a fallback. */
 function saveDetachedPosition() {
-	if (!mainWindow || mainWindow.isDestroyed() || mainWindow.isFullScreen() || !config.get("detachedMode")) {
-		return;
-	}
 	const position = mainWindow.getPosition();
 	if (isSamePosition(position, config.get("windowPosition")) || isSamePosition(position, fallbackPosition)) {
 		return;
 	}
 	fallbackPosition = null;
 	config.set("windowPosition", position);
+}
+
+/**
+ * Linux: called on every resize and move event. Once the window has been still for
+ * 300 ms, its size is saved. The detached window's position is saved too; the
+ * attached window goes back next to the tray.
+ *
+ * The delay also skips the wrong position that the window manager briefly reports
+ * while a window is being shown.
+ */
+function handleBoundsChange() {
+	if (displayChangeTimeout) {
+		return;
+	}
+	clearTimeout(boundsTimeout);
+	boundsTimeout = setTimeout(() => {
+		boundsTimeout = null;
+		if (!mainWindow || mainWindow.isDestroyed() || mainWindow.isFullScreen()) {
+			return;
+		}
+		const isResized = saveSize();
+
+		if (config.get("detachedMode")) {
+			saveDetachedPosition();
+			return;
+		}
+		// The same position twice means the window manager does not allow the one
+		// next to the tray; trying again would loop.
+		const position = mainWindow.getPosition();
+		if (isResized || !isSamePosition(position, lastAttachedPosition)) {
+			lastAttachedPosition = position;
+			changePosition();
+		}
+	}, 300);
 }
 
 /**
@@ -82,8 +135,8 @@ function saveDetachedPosition() {
  * position, if that is on a screen again.
  */
 function handleDisplayChange() {
-	clearTimeout(moveTimeout);
-	moveTimeout = null;
+	clearTimeout(boundsTimeout);
+	boundsTimeout = null;
 	clearTimeout(displayChangeTimeout);
 
 	displayChangeTimeout = setTimeout(() => {
@@ -215,9 +268,9 @@ export function registerWindowListeners(mainWindow) {
 	});
 
 	// Fires continuously while the user resizes. A size outside sensible bounds is
-	// reset. On Linux, where "resized" is not reliable, the size is saved 300 ms
-	// after the last resize event. In attached mode the window is also put back
-	// next to the tray, at most every 200 ms.
+	// reset. On Linux, where "resized" is not reliable, handleBoundsChange() does
+	// the rest. On the other platforms the attached window is put back next to the
+	// tray, at most every 200 ms.
 	mainWindow.on("resize", (_event) => {
 		if (isAdjustingBounds || mainWindow.isFullScreen()) {
 			return;
@@ -229,31 +282,8 @@ export function registerWindowListeners(mainWindow) {
 		}
 
 		if (process.platform === "linux") {
-			if (resizeTimeout) {
-				clearTimeout(resizeTimeout);
-			}
-
-			resizeTimeout = setTimeout(() => {
-				const finalSize = mainWindow.getSize();
-
-				if (config.get("detachedMode")) {
-					config.set("windowSizeDetached", finalSize);
-				} else {
-					config.set("windowSize", finalSize);
-					isAdjustingBounds = true;
-					try {
-						changePosition(finalSize[0], finalSize[1]);
-					} catch (error) {
-						logger.error(`WINSIZE | Error saving window configuration | ${error}`);
-					} finally {
-						isAdjustingBounds = false;
-					}
-				}
-				
-				logger.info("Window size saved successfully!");
-				
-				resizeTimeout = null; 
-			}, 300);
+			handleBoundsChange();
+			return;
 		}
 
 		if (!config.get("detachedMode")) {
@@ -266,32 +296,10 @@ export function registerWindowListeners(mainWindow) {
 		}
 	});
 
-	// Linux only, where "moved" is not reliable. Detached mode saves the position
-	// once the window has not moved for 300 ms: while a window is being shown, the
-	// window manager briefly reports a wrong position. In attached mode the window
-	// snaps back next to the tray, at most every 800 ms.
+	// Linux only, where "moved" is not reliable.
 	mainWindow.on("move", () => {
-		if (isAdjustingBounds || displayChangeTimeout) {
-			return;
-		}
-		if (process.platform === "linux") {
-			if (config.get("detachedMode")) {
-				clearTimeout(moveTimeout);
-				moveTimeout = setTimeout(() => {
-					moveTimeout = null;
-					saveDetachedPosition();
-				}, 300);
-				return;
-			}
-
-			const now = Date.now();
-			if (now - lastPositionChangeTime < 800) {
-				return;
-			}
-			lastPositionChangeTime = now;
-
-			const currentSize = mainWindow.getSize();
-			changePosition(currentSize[0], currentSize[1]);
+		if (process.platform === "linux" && !isAdjustingBounds) {
+			handleBoundsChange();
 		}
 	});
 
@@ -361,9 +369,9 @@ export function registerWindowListeners(mainWindow) {
 	// Closing only hides the window; the app keeps running in the tray. The window
 	// really closes only when the user chooses "Quit" in the tray menu.
 	mainWindow.on("close", (event) => {
-		if (resizeTimeout) {
-			clearTimeout(resizeTimeout);
-			resizeTimeout = null;
+		if (boundsTimeout) {
+			clearTimeout(boundsTimeout);
+			boundsTimeout = null;
 		}
 		if (!forceQuitStatus()) {
 			mainWindow.hide();

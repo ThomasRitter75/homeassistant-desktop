@@ -271,8 +271,7 @@ export function getMenu() {
                                 logger.info("Linux tray position set to: top-left");;
                                 const mainWindow = getMainWindow();
                                 if (mainWindow && !mainWindow.isDestroyed() && !config.get("detachedMode")) {
-                                    const size = mainWindow.getSize();
-                                    changePosition(size[0], size[1]);
+                                    changePosition();
                                 }
                             }
                         },
@@ -285,8 +284,7 @@ export function getMenu() {
                                 logger.info("Linux tray position set to: top-right");
                                 const mainWindow = getMainWindow();
                                 if (mainWindow && !mainWindow.isDestroyed() && !config.get("detachedMode")) {
-                                    const size = mainWindow.getSize();
-                                    changePosition(size[0], size[1]);
+                                    changePosition();
                                 }
                             }
                         },
@@ -299,8 +297,7 @@ export function getMenu() {
                                 logger.info("Linux tray position set to: bottom-left");
                                 const mainWindow = getMainWindow();
                                 if (mainWindow && !mainWindow.isDestroyed() && !config.get("detachedMode")) {
-                                    const size = mainWindow.getSize();
-                                    changePosition(size[0], size[1]);
+                                    changePosition();
                                 }
                             }
                         },
@@ -313,8 +310,7 @@ export function getMenu() {
                                 logger.info("Linux tray position set to: bottom-right");
                                 const mainWindow = getMainWindow();
                                 if (mainWindow && !mainWindow.isDestroyed() && !config.get("detachedMode")) {
-                                    const size = mainWindow.getSize();
-                                    changePosition(size[0], size[1]);
+                                    changePosition();
                                 }
                             }
                         },
