@@ -61,6 +61,7 @@ export async function showSleep(isSleeping, winInstance) {
  * @param {number} defaultWidth Width used to calculate the centred position.
  * @param {number} defaultHeight Height used to calculate the centred position.
  * @param {[number, number]} [savedPos] Saved [x, y].
+ * @returns {{x: number, y: number}|undefined} The position the window was moved to.
  */
 export function initWindowBounds(winInstance, defaultWidth = 420, defaultHeight = 460, savedPos) {
     if (!winInstance || winInstance.isDestroyed()) return;
@@ -75,10 +76,11 @@ export function initWindowBounds(winInstance, defaultWidth = 420, defaultHeight 
     let targetY = centerFallbackY;
 
     if (Array.isArray(savedPos) && savedPos.length >= 2) {
-        const potentialX = Number(savedPos[0]);
-        const potentialY = Number(savedPos[1]);
+        const [potentialX, potentialY] = savedPos;
 
-        if (!isNaN(potentialX) && !isNaN(potentialY)) {
+        // Versions up to 1.7.2 could save [null, null]. Number(null) is 0, so the
+        // values are checked without converting them.
+        if (Number.isFinite(potentialX) && Number.isFinite(potentialY)) {
             const displayNearestWindow = screen.getDisplayNearestPoint({ x: potentialX, y: potentialY });
             const bounds = displayNearestWindow.bounds;
 
@@ -98,7 +100,9 @@ export function initWindowBounds(winInstance, defaultWidth = 420, defaultHeight 
         logger.info("WINIT | No valid saved window position array provided. Centering window...");
     }
 
-    winInstance.setPosition(Math.round(targetX), Math.round(targetY));
+    const position = { x: Math.round(targetX), y: Math.round(targetY) };
+    winInstance.setPosition(position.x, position.y);
+    return position;
 }
 
 /**
@@ -111,9 +115,8 @@ export function initWindowBounds(winInstance, defaultWidth = 420, defaultHeight 
  * @param {number} maxHeightRatio Largest height as a share of the work area.
  * @param {number|null} proposedWidth Size to check; without both values the window's current size is used.
  * @param {number|null} proposedHeight See proposedWidth.
- * @returns {{width: number, height: number, safeX: number, safeY: number, clamped: boolean}}
- *   The allowed size, a position that centres the proposed size on the screen,
- *   and whether anything was changed.
+ * @returns {{width: number, height: number, clamped: boolean}} The allowed size and
+ *   whether anything was changed.
  */
 export function clampWinSize(winInstance, maxWidthRatio = 0.8, maxHeightRatio = 0.8, proposedWidth = null, proposedHeight = null) {
     let width, height;
@@ -137,9 +140,6 @@ export function clampWinSize(winInstance, maxWidthRatio = 0.8, maxHeightRatio = 
 
     const maxAllowWidth = Math.round(workArea.width * maxWidthRatio);
     const maxAllowHeight = Math.round(workArea.height * maxHeightRatio);
-
-    const safeX = Math.round(workArea.x + (workArea.width - proposedWidth) / 2);
-    const safeY = Math.round(workArea.y + (workArea.height - proposedHeight) / 2);
 
     let clamped = false;
 
@@ -178,7 +178,7 @@ export function clampWinSize(winInstance, maxWidthRatio = 0.8, maxHeightRatio = 
         logger.info(`WINIT | Window size clamped to ${width}x${height} (Scale Factor: ${displayNearestWindow.scaleFactor})`);
     }
 
-    return { width, height, safeX, safeY, clamped };
+    return { width, height, clamped };
 }
 
 

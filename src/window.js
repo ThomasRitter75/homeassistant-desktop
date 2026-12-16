@@ -359,7 +359,7 @@ export async function createMainWindow(show = false) {
 
 		// The window is created at 420×460 and only then moved to the saved position
 		// (or centred) and resized to the saved size below.
-		initWindowBounds(mainWindow, initialWidth, initialHeight, savedPos);
+		const position = initWindowBounds(mainWindow, initialWidth, initialHeight, savedPos);
 		mainWindowLoaded = false;
 
 		const tryLoadURL = registerWindowListeners(mainWindow);
@@ -373,16 +373,14 @@ export async function createMainWindow(show = false) {
 		try {
 			if (config.get("detachedMode")) {
 				if (config.has("windowPosition") && config.has("windowSizeDetached")) {
-					const [xPosition, yPosition] = config.get("windowPosition");
 					const [width, height] = config.get("windowSizeDetached");
 					const clamped = clampWinSize(mainWindow, 0.8, 0.8, width, height);
-					const { width: finalWidth, height: finalHeight, x: safeX, y: safeY } = clamped;
-					mainWindow.setBounds({ x: xPosition, y: yPosition, width: finalWidth, height: finalHeight });
+					const { width: finalWidth, height: finalHeight } = clamped;
+					// Only the size is limited; the window stays where initWindowBounds() put it.
+					mainWindow.setBounds({ ...position, width: finalWidth, height: finalHeight });
 					if (clamped.clamped) {
-						logger.warn(`WINSIZE | Detached bounds clamped | x=${safeX}, y=${safeY}, w=${finalWidth}, h=${finalHeight}`);
+						logger.warn(`WINSIZE | Detached size clamped | ${finalWidth}x${finalHeight}`);
 						config.set("windowSizeDetached", [finalWidth, finalHeight]);
-						config.set("windowPosition", [safeX, safeY]);
-						mainWindow.setBounds({ x: safeX, y: safeY, width: finalWidth, height: finalHeight });
 					}
 				} else {
 					config.set("windowPosition", mainWindow.getPosition());
